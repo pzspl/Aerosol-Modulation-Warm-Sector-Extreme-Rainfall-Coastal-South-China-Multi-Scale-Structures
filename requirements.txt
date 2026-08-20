@@ -1,0 +1,8 @@
+numpy
+pandas
+matplotlib
+scipy
+netCDF4
+cartopy
+cmaps
+wrf-python  # required by the latest Figure 6/11/12 WRF loaders

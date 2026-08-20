@@ -1,0 +1,7 @@
+# External inputs and regenerable cache products
+data/raw/*
+!data/raw/.gitkeep
+data/cache/*
+!data/cache/.gitkeep
+__pycache__/
+*.pyc
