@@ -146,6 +146,104 @@ COLD_BUDGET_TERMS = (
     "graupel_advection_storage",
 )
 
+RAIN_CLOSURE_TERMS = (
+    "surface_precipitation",
+    "rain_generation",
+    "rain_loss",
+    "rain_advection",
+    "rain_storage",
+)
+
+
+def rain_budget_closure(rows: pd.DataFrame) -> pd.DataFrame:
+    """Calculate signed and magnitude-normalized rain-budget closure errors.
+
+    The signed closure residual follows the same sign convention as the
+    plotted budget terms::
+
+        C = P - (Rgen + Rloss + Radv + Rstorage).
+
+    A percentage based on one reference term is unstable when that term is
+    close to zero.  ``normalized_closure_error`` therefore divides ``abs(C)``
+    by the sum of the absolute magnitudes of all five terms.  This symmetric
+    magnitude scale remains defined for signed budgets and does not select a
+    small denominator.  The function operates on the exported time-series
+    rows, so the audit can be rerun without access to the original WRF files.
+    """
+    required = set(RAIN_CLOSURE_TERMS)
+    missing = required.difference(rows["term"].unique())
+    if missing:
+        raise ValueError(f"Rain-budget closure requires terms: {sorted(missing)}")
+
+    index = ["scope", "experiment", "time_utc"]
+    table = rows.pivot_table(index=index, columns="term", values="value_kg_m2_h", aggfunc="mean")
+    table = table.dropna(subset=list(RAIN_CLOSURE_TERMS)).reset_index()
+    balance = table["rain_generation"] + table["rain_loss"] + table["rain_advection"] + table["rain_storage"]
+    residual = table["surface_precipitation"] - balance
+    magnitude_scale = table[list(RAIN_CLOSURE_TERMS)].abs().sum(axis=1)
+    normalized = residual.abs() / magnitude_scale.where(magnitude_scale > 0, np.nan)
+    return pd.DataFrame(
+        {
+            **{name: table[name] for name in index},
+            "surface_precipitation_kg_m2_h": table["surface_precipitation"],
+            "budget_sum_kg_m2_h": balance,
+            "closure_residual_kg_m2_h": residual,
+            "closure_magnitude_scale_kg_m2_h": magnitude_scale,
+            "normalized_closure_error": normalized,
+        }
+    )
+
+
+def closure_summary(closure_rows: pd.DataFrame) -> pd.DataFrame:
+    """Summarize closure and trend agreement by scope, paper stage, and case."""
+    working = closure_rows.copy()
+    working["time_utc"] = pd.to_datetime(working["time_utc"])
+    records: list[dict[str, object]] = []
+    for stage, (start, end) in PAPER_WINDOWS.items():
+        mask = (working["time_utc"] >= pd.Timestamp(start)) & (working["time_utc"] < pd.Timestamp(end))
+        for (scope, experiment), group in working.loc[mask].groupby(["scope", "experiment"], sort=True):
+            residual = group["closure_residual_kg_m2_h"].to_numpy(dtype=float)
+            normalized = group["normalized_closure_error"].to_numpy(dtype=float)
+            precipitation = group["surface_precipitation_kg_m2_h"].to_numpy(dtype=float)
+            budget_sum = group["budget_sum_kg_m2_h"].to_numpy(dtype=float)
+            if len(group) > 1 and np.std(precipitation) > 0 and np.std(budget_sum) > 0:
+                pearson_correlation = float(np.corrcoef(precipitation, budget_sum)[0, 1])
+                ranked_precipitation = pd.Series(precipitation).rank(method="average").to_numpy()
+                ranked_budget_sum = pd.Series(budget_sum).rank(method="average").to_numpy()
+                spearman_correlation = float(np.corrcoef(ranked_precipitation, ranked_budget_sum)[0, 1])
+            else:
+                pearson_correlation = np.nan
+                spearman_correlation = np.nan
+            mean_precipitation = float(np.mean(precipitation))
+            agreement_denominator = float(
+                np.sum((np.abs(budget_sum - mean_precipitation) + np.abs(precipitation - mean_precipitation)) ** 2)
+            )
+            willmott_agreement_index = (
+                float(1.0 - np.sum(residual**2) / agreement_denominator)
+                if agreement_denominator > 0
+                else np.nan
+            )
+            records.append(
+                {
+                    "scope": scope,
+                    "stage": stage,
+                    "experiment": experiment,
+                    "start_utc": start,
+                    "end_utc": end,
+                    "sample_count": int(len(group)),
+                    "mean_closure_residual_kg_m2_h": float(np.mean(residual)),
+                    "mean_absolute_closure_residual_kg_m2_h": float(np.mean(np.abs(residual))),
+                    "rmse_closure_residual_kg_m2_h": float(np.sqrt(np.mean(residual**2))),
+                    "max_absolute_closure_residual_kg_m2_h": float(np.max(np.abs(residual))),
+                    "mean_normalized_closure_error": float(np.nanmean(normalized)),
+                    "max_normalized_closure_error": float(np.nanmax(normalized)),
+                    "pearson_correlation": pearson_correlation,
+                    "spearman_rank_correlation": spearman_correlation,
+                    "willmott_agreement_index": willmott_agreement_index,
+                }
+            )
+    return pd.DataFrame.from_records(records)
+
 
 def budget_rows(
     diagnostics: Mapping[str, np.ndarray],

@@ -20,7 +20,7 @@ from config import (
     WRF_ROOT,
 )
 
-OBSERVATION_ADJUSTMENT_FACTOR = 1.1
+OBSERVATION_ADJUSTMENT_FACTOR = 1.0
 OBSERVATION_SOURCE_ID = "surface_station_hourly"
 
 
@@ -28,10 +28,9 @@ def observation_rain_rate(model_times: pd.DatetimeIndex) -> pd.DataFrame:
     """Read the station observations used by the original Figure 2 notebook.
 
     The source files are hourly station tables.  The notebook selected stations
-    in 21--23 N, 112--114 E, averaged their ``Rain-1hr`` values, linearly
-    interpolated to the model's 20-minute timestamps, and applied a 1.1 scale
-    factor.  Keep those choices explicit in the CSV instead of reconstructing
-    them inside the plotting script.
+    in 21--23 N, 112--114 E, averaged their ``Rain-1hr`` values, and linearly
+    interpolated to the model's 20-minute timestamps. No multiplicative
+    adjustment is applied; the station series remains on its original scale.
     """
     files = sorted(OBS_SURFACE_ROOT.glob("METEO_SURF_2022*.dat"))
     if not files:
@@ -69,9 +68,7 @@ def observation_rain_rate(model_times: pd.DatetimeIndex) -> pd.DataFrame:
     values = np.asarray(observed_values, dtype=float)[order]
     source_hours = (times - times[0]).total_seconds().to_numpy() / 3600.0
     target_hours = (model_times - times[0]).total_seconds().to_numpy() / 3600.0
-    # Retain the supplied workflow's multiplicative calibration as an explicit
-    # parameter.  It is applied after spatial averaging and interpolation, and
-    # emitted with the data so it cannot be mistaken for raw observations.
+    # Retain the correction factor as explicit metadata for auditability.
     interpolated = np.interp(target_hours, source_hours, values) * OBSERVATION_ADJUSTMENT_FACTOR
     return pd.DataFrame(
         {

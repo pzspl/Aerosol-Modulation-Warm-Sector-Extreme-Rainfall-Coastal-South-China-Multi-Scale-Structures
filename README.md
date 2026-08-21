@@ -84,6 +84,8 @@ Figure 2 uses archived 20-minute rain maps when available, then adds the
 separately labelled station series. Figure 7 uses the versioned input table in
 `data/reference/`. Figures 11 and 12 share one WRF-processing step that
 creates compact caches and long-form CSV files before either figure is drawn.
+Supplementary Figure 5 uses the deterministic score-based MCE tracker in
+`tracking.py`.
 
 ## Audit conventions
 
@@ -95,14 +97,29 @@ creates compact caches and long-form CSV files before either figure is drawn.
   baseline value.
 - Figure 6 records FFT radial-band bounds, endpoint treatment, and its
   post-reconstruction amplitude floor in each generated row.
-- Figure 2 records the observation adjustment factor in each generated row.
+- Figure 2 records `observation_adjustment_factor = 1.0` in each generated row;
+  the station curve is not multiplied by an empirical adjustment factor.
+
+Rain-budget closure can be audited from the generated Figure 5 and Figure 9
+time-series CSV files without the original WRF files:
+
+```powershell
+python scripts/check_rain_budget_closure.py
+python scripts/plot_rain_budget_closure.py
+```
+
+The audit writes signed residuals, magnitude-normalized errors, and
+trend/magnitude agreement statistics to
+`data/processed/rain_budget_closure_*.csv`. The plotting command writes
+study-area and representative-core closure-audit figures to
+`outputs/figures/rain_budget_closure_*.png` and `.pdf`.
 
 See [docs/methods.md](docs/methods.md) for definitions and limitations, and
 [docs/figure_inventory.md](docs/figure_inventory.md) for coverage by figure.
 
 ## Scope
 
-Maintained workflows cover main Figures 1-12 and Supplementary Figures 6-7,
+Maintained workflows cover main Figures 1-12 and Supplementary Figures 5-7,
 subject to availability of their stated inputs. Figure 13 and several
 supplementary figures require original artwork, data, or a final rendering
 contract that is not distributed with this repository. These limitations are

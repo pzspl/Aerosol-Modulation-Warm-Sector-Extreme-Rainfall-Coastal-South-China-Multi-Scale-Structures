@@ -12,7 +12,7 @@ inputs. A missing rendering contract is not replaced with an inferred method.
 | Supplementary Figure 2 | Incomplete contract | Final background-field script, time/level selections, and contour specification. |
 | Supplementary Figure 3 | Legacy snapshot only | Aerosol-conversion inputs and all distribution/profile parameters. |
 | Supplementary Figure 4 | Incomplete display contract | Final DCT panel layout, contour levels, and annotations. |
-| Supplementary Figure 5 | Algorithm mismatch | Tracking implementation with score weights, tie rules, and split/merge policy. |
+| Supplementary Figure 5 | Maintained tracking workflow | Intermediate-scale MCE tracking is implemented with intensity-squared overlap scoring, centroid-distance and area-similarity terms, global maximum-score matching, deterministic highest-score tie handling, and explicit split/merge primary-branch policy. |
 | Supplementary Figures 8-12 | Incomplete map contract | Reflectivity definition, panel time sequence, contours, and final styling. |
 
 Historical snapshots are retained as traceability material only. They are not

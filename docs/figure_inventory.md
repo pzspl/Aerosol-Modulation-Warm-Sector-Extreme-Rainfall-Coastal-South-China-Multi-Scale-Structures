@@ -24,7 +24,7 @@ but is not a supported executable workflow.
 | Supplementary Figure 2 | Background fields | Incomplete rendering contract |
 | Supplementary Figure 3 | Aerosol emission and vertical profile | Historical snapshot only |
 | Supplementary Figure 4 | DCT decomposition example | Incomplete display contract |
-| Supplementary Figure 5 | MCE centroid tracks | Algorithm contract unavailable |
+| Supplementary Figure 5 | MCE centroid tracks | Maintained deterministic tracking workflow |
 | Supplementary Figure 6 | Condensation/evaporation cloud statistics | Maintained |
 | Supplementary Figure 7 | Buoyancy component differences | Maintained |
 | Supplementary Figures 8-12 | Reflectivity evolution | Incomplete rendering contract |

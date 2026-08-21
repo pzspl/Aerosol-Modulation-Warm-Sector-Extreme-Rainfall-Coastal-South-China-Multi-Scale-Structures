@@ -43,16 +43,28 @@ hydrometeor threshold.
 
 Figure 2 computes model rain rate from a study-area spatial mean of 20-minute
 rain-map increments, multiplied by 3 to express an hourly rate. Its station
-series averages stations inside the stated latitude/longitude box, linearly
-interpolates from hourly to 20-minute time steps, then applies the supplied
-factor of 1.1. This factor is explicit as `OBSERVATION_ADJUSTMENT_FACTOR` and
-in the CSV column `observation_adjustment_factor`; the observation curve must
-not be interpreted as unadjusted raw station rainfall.
+series averages stations inside the stated latitude/longitude box and linearly
+interpolates from hourly to 20-minute time steps. The corrected workflow does
+not apply the former multiplicative adjustment: `OBSERVATION_ADJUSTMENT_FACTOR`
+is retained as an explicit metadata field with value 1.0, and the observation
+curve is the unadjusted station rainfall after spatial averaging/interpolation.
 
 Figure 4 identifies eight-connected grid objects above 3 kg m-2. Objects are
 then retained only when their area is at least 100 km2 and their maximum
 same-snapshot rainfall is at least 5 mm. All three criteria are included in
 the output rows.
+
+Supplementary Figure 5 uses the maintained implementation in `tracking.py`.
+For adjacent 20-minute frames, each candidate pair receives the explicit
+score `0.50 I_overlap + 0.30 exp(-d/20 km) + 0.20 A_similarity`, where the
+overlap is intensity-squared-weighted intersection-over-union, `d` is the
+intensity-squared-weighted centroid distance, and `A_similarity` is the ratio
+of the smaller to the larger object area. Pairs are eligible only when
+`d <= 40 km` and score `>= 0.05`; global maximum-score assignment is solved
+with a deterministic row/column tie break. In a split or merge, the branch
+with the highest score remains the primary track, while other branches start
+new tracks and are labeled `split_branch` or `merge_branch`. Tracks shorter
+than three consecutive frames are excluded from lifetime/path summaries.
 
 ## Budget diagnostics
 
@@ -67,3 +79,24 @@ arrays are treated as an out-of-region mask sentinel. They are excluded from
 regional temporal means. This does not assert that physical zero values are
 invalid; a different archive encoding requires changing this policy. The CSV
 records `zero_value_policy`.
+
+## Rain-budget closure audit
+
+For each exported rain-budget time series, closure is evaluated with the signed
+equation `C = P - (Rgen + Rloss + Radv + Rstorage)`, where `P` is surface
+precipitation and the four right-hand terms use the same sign convention as
+Figures 5 and 9. The audit reports the signed residual, mean absolute residual,
+RMSE, and maximum absolute residual. Because a relative error against an
+individual term becomes unstable when that term is small or changes sign, the
+primary scale-free check is the symmetric magnitude-normalized error
+`E_norm = |C| / (|P| + |Rgen| + |Rloss| + |Radv| + |Rstorage|)`.
+
+The audit also reports Pearson correlation, Spearman rank correlation, and
+Willmott's agreement index between `P` and the reconstructed budget sum. The
+first two test time evolution and ordering; the agreement index tests both
+pattern and magnitude without selecting a small single-term denominator. Run
+`python scripts/check_rain_budget_closure.py` to regenerate the time-resolved
+and stage-summary CSVs in `data/processed/`. Then run
+`python scripts/plot_rain_budget_closure.py` to visualize precipitation versus
+the reconstructed budget sum, the signed residual, and `E_norm` for the
+study-area and representative-core audits.
