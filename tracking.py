@@ -1,10 +1,8 @@
-"""Deterministic tracking of intermediate-scale convective elements.
+"""Identification and tracking of intermediate-scale convective elements.
 
-The tracker is intentionally independent of WRF I/O.  Callers provide one
-list of detected objects per 20-minute frame; each object contains a boolean
-``mask`` and a non-negative ``intensity`` field on the same grid.  The score
-and branching rules are explicit so Supplementary Figure 5 can be audited or
-reproduced without notebook state.
+Candidate objects are supplied at 20 min intervals. Matching follows Sect.
+2.7 and Eqs. (13)-(14): intensity-squared overlap, a linearly extrapolated
+centroid, and area similarity are combined in one score.
 """
 from __future__ import annotations
 
@@ -12,182 +10,205 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
+
+from config import (
+    DIAGNOSTIC_INTERVAL_MINUTES,
+    GRID_SPACING_KM,
+    MCE_CANDIDATE_THRESHOLD_KG_M2,
+)
 
 
 @dataclass(frozen=True)
 class TrackingConfig:
-    """Matching thresholds and score weights used by the MCE tracker."""
+    """MCE score weights and eligibility thresholds from Sect. 2.7."""
 
-    iou_weight: float = 0.50
+    overlap_weight: float = 0.50
     distance_weight: float = 0.30
     area_weight: float = 0.20
     centroid_sigma_km: float = 20.0
     max_centroid_distance_km: float = 40.0
-    min_score: float = 0.05
+    min_weighted_overlap: float = 0.05
     min_lifetime_steps: int = 3
 
-    def __post_init__(self) -> None:
-        weights = (self.iou_weight, self.distance_weight, self.area_weight)
-        if any(weight < 0 for weight in weights) or not np.isclose(sum(weights), 1.0):
-            raise ValueError("Tracking score weights must be non-negative and sum to one")
-        if self.centroid_sigma_km <= 0 or self.max_centroid_distance_km <= 0:
-            raise ValueError("Centroid distance scales must be positive")
-        if not 0 <= self.min_score <= 1:
-            raise ValueError("min_score must be between zero and one")
+
+def identify_mces(
+    original_column_mass: np.ndarray,
+    intermediate_component: np.ndarray,
+    *,
+    threshold_kg_m2: float = MCE_CANDIDATE_THRESHOLD_KG_M2,
+) -> list[dict[str, Any]]:
+    """Label eight-connected candidates on the original hydrometeor field.
+
+    The original field defines the >=1 kg m-2 mask. The DCT intermediate-scale
+    component supplies intensity weights for centroids and temporal matching.
+    No unpublished area or precipitation filter is applied.
+    """
+    original = np.asarray(original_column_mass, dtype=float)
+    intensity = np.asarray(intermediate_component, dtype=float)
+    if original.shape != intensity.shape or original.ndim != 2:
+        raise ValueError("MCE fields must be same-shaped two-dimensional arrays")
+    labels, count = ndimage.label(
+        original >= threshold_kg_m2, structure=np.ones((3, 3), dtype=int)
+    )
+    objects: list[dict[str, Any]] = []
+    for label in range(1, count + 1):
+        mask = labels == label
+        objects.append(
+            {
+                "object_id": str(label),
+                "mask": mask,
+                "intensity": np.where(mask, np.maximum(intensity, 0.0), 0.0),
+                "area_km2": float(mask.sum() * GRID_SPACING_KM**2),
+            }
+        )
+    return objects
 
 
-def _as_object(obj: Mapping[str, Any], index: int) -> dict[str, Any]:
+def _normalize_object(obj: Mapping[str, Any], index: int) -> dict[str, Any]:
     mask = np.asarray(obj["mask"], dtype=bool)
     intensity = np.asarray(obj.get("intensity", mask), dtype=float)
-    if mask.ndim != 2 or intensity.shape != mask.shape:
-        raise ValueError("Each object must provide same-shaped two-dimensional mask and intensity")
-    area = int(mask.sum())
-    if area == 0:
-        raise ValueError("Detected objects must contain at least one grid cell")
+    if mask.ndim != 2 or intensity.shape != mask.shape or not mask.any():
+        raise ValueError("Each MCE must contain a non-empty 2-D mask and intensity field")
     weights = np.square(np.maximum(intensity, 0.0)) * mask
-    total_weight = float(weights.sum())
-    if total_weight > 0:
+    if weights.sum() > 0:
         coordinates = np.indices(mask.shape, dtype=float)
-        centroid = tuple(float((coordinates[axis] * weights).sum() / total_weight) for axis in range(2))
+        centroid = tuple(
+            float((coordinates[axis] * weights).sum() / weights.sum()) for axis in range(2)
+        )
     else:
         centroid = tuple(float(value) for value in np.argwhere(mask).mean(axis=0))
     return {
         "object_id": str(obj.get("object_id", index)),
         "mask": mask,
         "intensity": intensity,
-        "area": area,
+        "area": int(mask.sum()),
+        "area_km2": float(obj.get("area_km2", mask.sum() * GRID_SPACING_KM**2)),
         "centroid": centroid,
     }
 
 
 def _weighted_iou(left: Mapping[str, Any], right: Mapping[str, Any]) -> float:
-    """Return the intensity-squared weighted Jaccard overlap."""
-    left_weights = np.square(np.maximum(left["intensity"], 0.0)) * left["mask"]
-    right_weights = np.square(np.maximum(right["intensity"], 0.0)) * right["mask"]
-    intersection = np.minimum(left_weights, right_weights).sum()
-    union = np.maximum(left_weights, right_weights).sum()
-    return float(intersection / union) if union else 0.0
+    left_weight = np.square(np.maximum(left["intensity"], 0.0)) * left["mask"]
+    right_weight = np.square(np.maximum(right["intensity"], 0.0)) * right["mask"]
+    intersection = np.minimum(left_weight, right_weight).sum()
+    union = np.maximum(left_weight, right_weight).sum()
+    return float(intersection / union) if union > 0 else 0.0
 
 
-def _centroid_distance_km(left: Mapping[str, Any], right: Mapping[str, Any], grid_spacing_km: float) -> float:
-    delta = np.subtract(left.get("predicted_centroid", left["centroid"]), right["centroid"])
-    return float(np.linalg.norm(delta) * grid_spacing_km)
-
-
-def _score(left: Mapping[str, Any], right: Mapping[str, Any], config: TrackingConfig, grid_spacing_km: float) -> tuple[float, float, float, float]:
-    iou = _weighted_iou(left, right)
-    distance = _centroid_distance_km(left, right, grid_spacing_km)
-    distance_score = float(np.exp(-distance / config.centroid_sigma_km))
-    area_score = float(min(left["area"], right["area"]) / max(left["area"], right["area"]))
-    score = config.iou_weight * iou + config.distance_weight * distance_score + config.area_weight * area_score
-    return score, iou, distance, area_score
-
-
-def _match(
-    previous: Sequence[Mapping[str, Any]],
-    current: Sequence[Mapping[str, Any]],
+def _pair_score(
+    previous: Mapping[str, Any],
+    current: Mapping[str, Any],
     config: TrackingConfig,
     grid_spacing_km: float,
-) -> tuple[list[tuple[int, int, float]], dict[tuple[int, int], tuple[float, float, float, float]]]:
-    if not previous or not current:
-        return [], {}
+) -> tuple[float, float, float, float]:
+    overlap = _weighted_iou(previous, current)
+    predicted = np.asarray(previous.get("predicted_centroid", previous["centroid"]))
+    distance_km = float(
+        np.linalg.norm(predicted - np.asarray(current["centroid"])) * grid_spacing_km
+    )
+    distance_score = float(
+        np.exp(-(distance_km**2) / (2.0 * config.centroid_sigma_km**2))
+    )
+    area_similarity = float(
+        min(previous["area"], current["area"])
+        / max(previous["area"], current["area"])
+    )
+    score = (
+        config.overlap_weight * overlap
+        + config.distance_weight * distance_score
+        + config.area_weight * area_similarity
+    )
+    return score, overlap, distance_km, area_similarity
+
+
+def _global_matches(previous, current, config, grid_spacing_km):
     scores = np.full((len(previous), len(current)), -np.inf, dtype=float)
     details: dict[tuple[int, int], tuple[float, float, float, float]] = {}
-    for i, old in enumerate(previous):
-        for j, new in enumerate(current):
-            detail = _score(old, new, config, grid_spacing_km)
-            score, iou, distance, _ = detail
-            if distance <= config.max_centroid_distance_km and score >= config.min_score:
-                # Stable perturbation makes equal-score assignments deterministic
-                # while leaving the reported score unchanged at practical precision.
-                scores[i, j] = score - 1e-12 * (i * len(current) + j)
-                details[(i, j)] = detail
-    if not np.isfinite(scores).any():
+    for old_index, old in enumerate(previous):
+        for new_index, new in enumerate(current):
+            detail = _pair_score(old, new, config, grid_spacing_km)
+            score, overlap, distance, _ = detail
+            details[(old_index, new_index)] = detail
+            if (
+                distance <= config.max_centroid_distance_km
+                and overlap >= config.min_weighted_overlap
+            ):
+                scores[old_index, new_index] = score
+    if not scores.size or not np.isfinite(scores).any():
         return [], details
-    row_indices, column_indices = linear_sum_assignment(np.where(np.isfinite(scores), -scores, 1e9))
-    matches = [
-        (int(i), int(j), float(details[(int(i), int(j))][0]))
-        for i, j in zip(row_indices, column_indices)
-        if np.isfinite(scores[i, j])
-    ]
-    return matches, details
+    rows, columns = linear_sum_assignment(
+        np.where(np.isfinite(scores), -scores, 1.0e9)
+    )
+    return [
+        (int(row), int(column), float(scores[row, column]))
+        for row, column in zip(rows, columns)
+        if np.isfinite(scores[row, column])
+    ], details
 
 
 def track_objects(
     frames: Sequence[Sequence[Mapping[str, Any]]],
     *,
-    grid_spacing_km: float = 1.0,
+    grid_spacing_km: float = GRID_SPACING_KM,
     config: TrackingConfig = TrackingConfig(),
 ) -> list[dict[str, Any]]:
-    """Track detected objects with explicit tie and split/merge handling.
-
-    At each transition, global maximum-score matching assigns at most one
-    predecessor to each successor.  For a split or merge, the highest-scoring
-    branch keeps the existing track; every other branch starts a new track (or
-    remains unmatched) with a recorded ``branch_event``.  This makes the
-    primary-branch policy deterministic and preserves all detected objects for
-    later audit.
-    """
-    if grid_spacing_km <= 0:
-        raise ValueError("grid_spacing_km must be positive")
+    """Track MCEs with global score matching and a highest-score primary branch."""
     tracks: list[dict[str, Any]] = []
     active: dict[int, int] = {}
     next_track_id = 0
-
     for time_index, frame in enumerate(frames):
-        objects = [_as_object(obj, index) for index, obj in enumerate(frame)]
+        objects = [_normalize_object(obj, index) for index, obj in enumerate(frame)]
         if time_index == 0:
-            for current_index, obj in enumerate(objects):
-                track = {"track_id": next_track_id, "nodes": [], "branch_events": []}
-                track["nodes"].append({"time_index": time_index, "object_id": obj["object_id"], "score": np.nan, **obj})
-                tracks.append(track)
-                active[current_index] = next_track_id
+            for object_index, obj in enumerate(objects):
+                tracks.append({"track_id": next_track_id, "nodes": [{**obj, "time_index": 0}]})
+                active[object_index] = next_track_id
                 next_track_id += 1
             continue
 
         active_tracks = [track for track in tracks if track["track_id"] in active.values()]
-        previous_objects = []
-        previous_track_ids = []
+        previous = []
+        previous_ids = []
         for track in active_tracks:
-            previous = dict(track["nodes"][-1])
+            node = dict(track["nodes"][-1])
             if len(track["nodes"]) >= 2:
-                earlier_centroid = np.asarray(track["nodes"][-2]["centroid"], dtype=float)
-                latest_centroid = np.asarray(previous["centroid"], dtype=float)
-                previous["predicted_centroid"] = tuple(2.0 * latest_centroid - earlier_centroid)
-            previous_objects.append(previous)
-            previous_track_ids.append(track["track_id"])
-        matches, details = _match(previous_objects, objects, config, grid_spacing_km)
-        predecessor_to_successors: dict[int, list[int]] = {i: [] for i in range(len(previous_objects))}
-        successor_to_predecessors: dict[int, list[int]] = {j: [] for j in range(len(objects))}
-        for (i, j), detail in details.items():
-            if detail[2] <= config.max_centroid_distance_km and detail[0] >= config.min_score:
-                predecessor_to_successors[i].append(j)
-                successor_to_predecessors[j].append(i)
-        matched_successors = {j: (i, score) for i, j, score in matches}
-        new_active: dict[int, int] = {}
+                older = np.asarray(track["nodes"][-2]["centroid"])
+                latest = np.asarray(node["centroid"])
+                node["predicted_centroid"] = tuple(2.0 * latest - older)
+            previous.append(node)
+            previous_ids.append(track["track_id"])
 
-        for current_index, obj in enumerate(objects):
-            if current_index in matched_successors:
-                previous_index, score = matched_successors[current_index]
-                track_id = previous_track_ids[previous_index]
-                event = None
-                if len(predecessor_to_successors[previous_index]) > 1:
-                    event = "split_primary" if current_index == max(predecessor_to_successors[previous_index], key=lambda j: (details[(previous_index, j)][0], -j)) else "split_branch"
-                if len(successor_to_predecessors[current_index]) > 1:
-                    event = "merge_primary" if previous_index == max(successor_to_predecessors[current_index], key=lambda i: (details[(i, current_index)][0], -i)) else "merge_branch"
-                node = {"time_index": time_index, "object_id": obj["object_id"], "score": score, "branch_event": event, **obj}
-                next(track for track in tracks if track["track_id"] == track_id)["nodes"].append(node)
-                if event:
-                    next(track for track in tracks if track["track_id"] == track_id)["branch_events"].append(event)
-                new_active[current_index] = track_id
+        matches, details = _global_matches(previous, objects, config, grid_spacing_km)
+        matched = {new: (old, score) for old, new, score in matches}
+        eligible_successors = {
+            old: [new for (candidate_old, new), detail in details.items()
+                  if candidate_old == old and detail[2] <= config.max_centroid_distance_km
+                  and detail[1] >= config.min_weighted_overlap]
+            for old in range(len(previous))
+        }
+        new_active: dict[int, int] = {}
+        for object_index, obj in enumerate(objects):
+            if object_index in matched:
+                old_index, score = matched[object_index]
+                track_id = previous_ids[old_index]
+                branch = "split_primary" if len(eligible_successors[old_index]) > 1 else None
+                track = next(item for item in tracks if item["track_id"] == track_id)
+                track["nodes"].append(
+                    {**obj, "time_index": time_index, "score": score, "branch_event": branch}
+                )
+                new_active[object_index] = track_id
             else:
-                track = {"track_id": next_track_id, "nodes": [], "branch_events": []}
-                event = "split_branch" if successor_to_predecessors[current_index] else "new_object"
-                track["nodes"].append({"time_index": time_index, "object_id": obj["object_id"], "score": np.nan, "branch_event": event, **obj})
-                tracks.append(track)
-                new_active[current_index] = next_track_id
+                tracks.append(
+                    {"track_id": next_track_id, "nodes": [{**obj, "time_index": time_index}]}
+                )
+                new_active[object_index] = next_track_id
                 next_track_id += 1
         active = new_active
 
-    return [track for track in tracks if len(track["nodes"]) >= config.min_lifetime_steps]
+    retained = [track for track in tracks if len(track["nodes"]) >= config.min_lifetime_steps]
+    for track in retained:
+        first = track["nodes"][0]["time_index"]
+        last = track["nodes"][-1]["time_index"]
+        track["duration_minutes"] = (last - first) * DIAGNOSTIC_INTERVAL_MINUTES
+    return retained

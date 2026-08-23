@@ -1,102 +1,121 @@
-# Diagnostic Methods and Reproducibility Conventions
+# 论文方法与代码定义
 
-This document defines processing conventions that materially affect the
-generated figure data. Values below reproduce the supplied analysis workflow;
-they are not intended to imply that the same settings are universally valid.
+本文档是维护代码的定义依据。历史脚本中的 FFT、3 kg m⁻² 阈值、100 km²
+最小面积、5 mm 降水筛选和观测 1.1 倍调整均不属于论文方法，维护入口不使用这些设置。
 
-## Column hydrometeor mass
+## 1. 模式与实验
 
-For each hydrometeor mixing-ratio field `q`, maintained direct-WRF scripts
-calculate the column quantity `sum(q * dp / g)` using `P_HYD`, `P_TOP`, and
-`g = 9.81 m s-2` (Figure 3 and Figure 8) or `g = 9.8 m s-2` (Figure 6, matching
-the supplied implementation). The included species are cloud water, rain,
-ice, snow, and graupel.
+论文使用 WRF v4.3.3 的 9、3 和 1 km 三重双向嵌套，57 层，模式顶 50 hPa。
+五组实验 `MIN`、`025`、`AVE`、`075`、`MAX` 仅改变 Thompson aerosol-aware
+方案的 water-friendly aerosol 输入；气象初始场、气象边界场和其他物理配置相同。
+积分时段为 12:00 UTC 9 May–12:00 UTC 11 May 2022。
 
-Figure 6 follows a historical endpoint convention: the top and bottom mixing
-ratio levels are set to zero before vertical summation. This is a discrete
-integration choice, not a missing-value rule or a physical boundary condition.
-It is controlled by `VERTICAL_ENDPOINT_TREATMENT` and emitted in the Figure 6
-CSV. A sensitivity rerun should compare it with raw endpoint values.
+Fig. 2 使用 `QNWFA2D` 表示最低模式层的 NWFA 数通量，使用 `QNWFA` 表示数混合比。
+图轴分别为 `10^6 kg⁻¹ s⁻¹` 和 `10^6 kg⁻¹`。
 
-## Scale separation
+## 2. 柱积分总水凝物
 
-Figures 3 and 8 use an orthonormal two-dimensional DCT-II. Wavelength is
-defined from the combined two-dimensional mode magnitude on a 1 km grid.
-Figure 3 reports coefficient-space power for system (>150 km), intermediate
-(50-150 km), and convective (<50 km) bands, plus the inverse-transformed
-component mean.
+总水凝物包括 cloud water、rain、ice、snow 和 graupel。代码在压力坐标中使用
+梯形积分：
 
-Figure 8 inverse-transforms only the convective (<50 km) coefficients and
-maps the squared reconstructed amplitude. The historical `PSD` field name is
-retained for figure continuity, but it is not a conventional frequency-domain
-power spectral density. Transform type, grid spacing, and cutoff are written
-to the CSV.
+```text
+Htot = -(1/g) integral(qc + qr + qi + qs + qg) dp
+```
 
-Figure 6 uses the supplied two-dimensional FFT radial-index bands: 0-6,
-6-24, and 24-180. After inverse transformation it sets values below
-2.0 kg m-2 to zero and averages the result over grid indices y=30:140 and
-x=190:325. This amplitude floor is non-mass-conserving and is documented in
-both code and the CSV; it is a reproduction setting rather than a physical
-hydrometeor threshold.
+其中 `g = 9.81 m s⁻²`，顶部在 `P_TOP` 处取零水凝物混合比。代码不使用历史
+FFT 脚本中把首末模式层强制清零的处理。
 
-## Rainfall and object diagnostics
+## 3. 二维 DCT 尺度分离
 
-Figure 2 computes model rain rate from a study-area spatial mean of 20-minute
-rain-map increments, multiplied by 3 to express an hourly rate. Its station
-series averages stations inside the stated latitude/longitude box and linearly
-interpolates from hourly to 20-minute time steps. The corrected workflow does
-not apply the former multiplicative adjustment: `OBSERVATION_ADJUSTMENT_FACTOR`
-is retained as an explicit metadata field with value 1.0, and the observation
-curve is the unadjusted station rainfall after spatial averaging/interpolation.
+`scale_separation.py` 对柱积分总水凝物应用正交归一化二维 DCT-II。对模式
+`(m,n)`，有效水平波长为：
 
-Figure 4 identifies eight-connected grid objects above 3 kg m-2. Objects are
-then retained only when their area is at least 100 km2 and their maximum
-same-snapshot rainfall is at least 5 mm. All three criteria are included in
-the output rows.
+```text
+lambda(m,n) = 2 / sqrt[(m/Lx)^2 + (n/Ly)^2]
+```
 
-Supplementary Figure 5 uses the maintained implementation in `tracking.py`.
-For adjacent 20-minute frames, each candidate pair receives the explicit
-score `0.50 I_overlap + 0.30 exp(-d/20 km) + 0.20 A_similarity`, where the
-overlap is intensity-squared-weighted intersection-over-union, `d` is the
-intensity-squared-weighted centroid distance, and `A_similarity` is the ratio
-of the smaller to the larger object area. Pairs are eligible only when
-`d <= 40 km` and score `>= 0.05`; global maximum-score assignment is solved
-with a deterministic row/column tie break. In a split or merge, the branch
-with the highest score remains the primary track, while other branches start
-new tracks and are labeled `split_branch` or `merge_branch`. Tracks shorter
-than three consecutive frames are excluded from lifetime/path summaries.
+零模态波长为无穷大。尺度掩膜为：
 
-## Budget diagnostics
+- system: `λ > 150 km`；
+- intermediate: `50 km ≤ λ ≤ 150 km`；
+- convective: `λ < 50 km`。
 
-Budget arrays retain the producer's channel order. `diagnostics.py` explicitly
-defines each derived term as a signed sum of those fixed channels and only
-then converts 20-minute increments to hourly values. The signed algebra, not a
-generic microphysics-scheme label, is the reproducible definition. These
-expressions must not be reused with an array whose channel order differs.
+空间分量由对应系数逆 DCT 得到；谱功率是尺度掩膜内 `F(m,n)^2` 的总和。
+Fig. 5 是 AVE 在 02:00 UTC 11 May 的原场和三个尺度分量；Fig. 6 是三个尺度
+谱功率的时间演变。维护代码中没有 FFT 尺度替代实现。
 
-For Supplementary Figure 6, zero-valued cells in the released cloud-diagnostic
-arrays are treated as an out-of-region mask sentinel. They are excluded from
-regional temporal means. This does not assert that physical zero values are
-invalid; a different archive encoding requires changing this policy. The CSV
-records `zero_value_policy`.
+## 4. MCE 识别与跟踪
 
-## Rain-budget closure audit
+每 20 min 处理一次。原始柱积分总水凝物 `Htot ≥ 1 kg m⁻²` 的格点按八邻域
+连通性标记为候选对象；对象强度和强度平方权重来自二维 DCT 的中尺度分量。
+代码不增加论文未声明的最小面积或最低降水率筛选。
 
-For each exported rain-budget time series, closure is evaluated with the signed
-equation `C = P - (Rgen + Rloss + Radv + Rstorage)`, where `P` is surface
-precipitation and the four right-hand terms use the same sign convention as
-Figures 5 and 9. The audit reports the signed residual, mean absolute residual,
-RMSE, and maximum absolute residual. Because a relative error against an
-individual term becomes unstable when that term is small or changes sign, the
-primary scale-free check is the symmetric magnitude-normalized error
-`E_norm = |C| / (|P| + |Rgen| + |Rloss| + |Radv| + |Rstorage|)`.
+对象面积和强度平方加权质心对应 Eq. (13)。相邻时次匹配分数对应 Eq. (14)：
 
-The audit also reports Pearson correlation, Spearman rank correlation, and
-Willmott's agreement index between `P` and the reconstructed budget sum. The
-first two test time evolution and ordering; the agreement index tests both
-pattern and magnitude without selecting a small single-term denominator. Run
-`python scripts/check_rain_budget_closure.py` to regenerate the time-resolved
-and stage-summary CSVs in `data/processed/`. Then run
-`python scripts/plot_rain_budget_closure.py` to visualize precipitation versus
-the reconstructed budget sum, the signed residual, and `E_norm` for the
-study-area and representative-core audits.
+```text
+score = 0.50 O + 0.30 exp[-d^2/(2 sigma^2)] + 0.20 Q
+sigma = 20 km
+```
+
+`O` 为强度平方加权交并比，`d` 使用线性外推质心，`Q` 为面积相似度。仅将
+`d ≤ 40 km` 且 `O ≥ 0.05` 的对象对送入全局最大分数匹配。合并或分裂时，
+最高分支保留为主轨迹。至少连续 3 个时次的轨迹进入统计；Fig. S2 进一步只显示
+寿命严格超过 1 h 的轨迹。
+
+Fig. 7 的五个统计阶段为 initiation 19:00–22:00、development 22:00–01:00、
+peak 01:00–04:00、maintenance 04:00–08:00 和 decay 08:00–12:00 UTC。
+
+## 5. 水凝物质量预算
+
+维护代码按论文 Eqs. (5)–(11)使用带符号项。雨水预算为：
+
+```text
+P = Radv - dRcol/dt + Rgen - Rloss
+Rgen = Rwarm + Rcold
+Rwarm = RCcond - Cevap - Crim + Cadv - dCcol/dt
+Rcold = Rice + Rsnow + Rgrap
+```
+
+`diagnostics.py` 中 `rain_loss`、`rain_storage` 等字段已经包含绘图符号。
+`rain_generation` 不从另一组独立通道求和，而是直接由 `warm_rain + cold_rain`
+构造，保证 Fig. 8 和 Fig. 10 的源项分解遵守论文恒等式。
+
+Fig. 8–9 使用 1 km d03 上的 200 km × 170 km 固定研究区；Fig. 10–11 使用
+Fig. S11 中每个实验、每个阶段的 10 km × 10 km 最大对流尺度功率方框。
+
+## 6. 预算闭合
+
+Fig. S8 使用：
+
+```text
+C = P - (Rgen + signed_Rloss + Radv + signed_storage)
+E_norm = |C| / (|P| + |Rgen| + |Rloss| + |Radv| + |storage|)
+```
+
+图中 residual 为带符号残差，`E_norm` 无量纲。闭合图直接从内存中的逐时预算
+计算，不写 closure CSV。
+
+## 7. 云微物理统计
+
+Fig. S9 的相对过饱和度定义为 `S = qv/qvs - 1`。`S > 0` 对应 condensation
+文件，`S < 0` 对应 evaporation 文件。每个时次先对有效样本格点求空间平均，
+再在论文两个阶段统计均值和 20th–80th percentile。
+
+Thompson 数浓度输入若为 number mixing ratio (`kg⁻¹`)，必须逐格乘空气密度
+`rho (kg m⁻³)` 后得到论文正文和图注使用的 `Nc (m⁻³)`。因此 Fig. S9 入口明确
+要求 condensation/evaporation 对应的空气密度数组，不能只修改图轴单位。
+
+## 8. 代表核心、低层风和剖面
+
+Fig. S11 的蓝框为每个实验、每个阶段累积对流尺度功率最大的 10 km × 10 km
+区域；绿色等值线为相应阶段的 100 mm 累积降水。Figs. 12–13 使用同一组核心，
+低层风取 0–2 km 平均，剖面长度 90 km，垂直显示至 12 km。Fig. 13 阴影为
+density potential-temperature perturbation，蓝色等值线为 rainwater，紫色等值线
+为 ice + snow + graupel。
+
+## 9. 数据传递与输出
+
+维护脚本不创建 `data/processed` 表。计算函数返回 NumPy 数组或内存中的
+`pandas.DataFrame`，随后立即绘图。图件只保存到 `outputs/figures/`。Fig. S10
+读取的 `data/reference/system_microphysics_conversion_rates.csv` 是版本化原始输入，
+不是计算过程生成的中间 CSV。

@@ -1,10 +1,8 @@
-# Historical Python Snapshots
+# Historical notebook exports
 
-This directory contains Python exports of earlier notebook-based analysis for
-provenance and comparison. It is not part of the supported execution path.
+本目录仅保留早期 notebook 导出的历史脚本，用于追溯图件来源。它们包含旧图号、
+FFT 尺度处理、旧 MCE 阈值、机器绝对路径或 notebook 隐式状态，不属于维护复现
+流程，也不应作为论文方法引用。
 
-Machine-specific paths have been replaced with neutral placeholders. The
-files may include repeated notebook cells, hidden state assumptions, or
-incomplete drafts, and are not guaranteed to execute. Use the maintained
-scripts in `../scripts/` and the method definitions in `../docs/` for all
-reproduction work.
+Figs. 12–13 使用的最终公共加载与绘图函数已移至项目根目录
+`cross_section_engine.py`。论文复现只应使用 `scripts/` 中按最终图号命名的入口。

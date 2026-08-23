@@ -1,7 +1,9 @@
-# External inputs and regenerable cache products
+# External inputs and regenerable runtime products
 data/raw/*
 !data/raw/.gitkeep
 data/cache/*
 !data/cache/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
 __pycache__/
 *.pyc
